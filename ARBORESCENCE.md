@@ -1,0 +1,40 @@
+# Arborescence du projet SoomCast
+
+```text
+SoomCast/
+├── main.go                       # Interface graphique Fyne et démarrage de l'application
+├── types.go                      # Types partagés et validation des adresses réseau
+├── ssh.go                        # Connexions SSH, commandes parallèles et résultats
+├── store.go                      # Persistance locale des machines dans SQLite
+├── types_test.go                 # Tests des types et de la normalisation d'adresse
+├── ssh_test.go                   # Tests des fonctions liées à SSH
+├── store_test.go                 # Tests de la persistance SQLite
+├── Dockerfile                    # Construction et exécution dans un conteneur
+├── docker-compose.yml            # Configuration du lancement Docker Compose
+├── go.mod                        # Module Go et dépendances directes
+├── go.sum                        # Versions et sommes de contrôle des dépendances
+├── README.md                     # Présentation, prérequis et instructions
+├── LICENSE                       # Licence du projet
+├── .gitignore                    # Fichiers et données locales exclus de Git
+└── data/                         # Données locales, ignorées par Git
+    ├── soomcast.db               # Base SQLite des machines et mots de passe
+    └── config/
+        └── fyne/
+            └── com.soomcast.desktop/
+                └── preferences.json  # Préférences locales de Fyne
+```
+
+Les fichiers sous `data/` sont créés ou utilisés à l'exécution et peuvent ne pas
+être présents dans une nouvelle installation. La base contient les mots de passe
+en clair : ne la partagez pas et ne la versionnez pas.
+
+## Rôle des fichiers Go
+
+- `main.go` construit l'interface, gère les machines et déclenche les commandes
+  depuis l'application.
+- `types.go` définit les données partagées et normalise les adresses en `IP:port`.
+- `ssh.go` exécute les commandes sur les machines sélectionnées en parallèle et
+  rassemble leurs sorties.
+- `store.go` crée et utilise la base SQLite locale.
+- Les fichiers `*_test.go` vérifient les fonctionnalités de leurs fichiers Go
+  associés.
