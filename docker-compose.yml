@@ -1,0 +1,30 @@
+services:
+  soomcast:
+    build:
+      context: .
+    image: soomcast:local
+    network_mode: host
+    user: "${SOOMCAST_UID:-1000}:${SOOMCAST_GID:-1000}"
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      HOME: /home/soomcast
+      XDG_CONFIG_HOME: /app/data/config
+      SOOMCAST_SSH_PASS: ${SOOMCAST_SSH_PASS:-}
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /tmp/.X11-unix
+        target: /tmp/.X11-unix
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${HOME}/.ssh/known_hosts
+        target: /home/soomcast/.ssh/known_hosts
+        read_only: true
+        bind:
+          create_host_path: false
