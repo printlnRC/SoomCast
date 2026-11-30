@@ -1,32 +1,126 @@
 # SoomCast
 
-Application de bureau Fyne pour administrer plusieurs machines Linux via SSH. Ajoutez vos machines dans l'interface; elles seront conservées dans la base locale. Sélectionnez les machines avant d'exécuter une commande : les connexions SSH sont lancées en parallèle, hors du thread UI.
+Application de bureau Fyne pour administrer plusieurs machines Linux via SSH.
+Les machines sont conservées dans une base SQLite locale; les commandes
+sélectionnées sont exécutées en parallèle. L'interface permet l'authentification
+par mot de passe, clé privée SSH non chiffrée, ou les deux.
 
-Les mots de passe peuvent être saisis lors de l'ajout ou fournis par la variable d'environnement `SOOMCAST_SSH_PASS`. Les clés d'hôte sont vérifiées avec `~/.ssh/known_hosts` : connectez-vous d'abord aux hôtes avec le client SSH habituel et vérifiez leurs clés.
+Les clés d'hôte sont vérifiées avec `~/.ssh/known_hosts`. Connectez-vous d'abord
+aux hôtes avec votre client SSH habituel et vérifiez leurs clés.
 
-Les machines et leurs mots de passe sont stockés dans `data/soomcast.db` (SQLite). Le dossier `data/` est exclu de Git et protégé par les permissions du compte utilisateur. Les mots de passe sont enregistrés en clair dans cette base locale : protégez-en la copie et ne la partagez pas.
+## Sécurité des identifiants
 
-La case « Exécuter avec sudo » est facultative et décochée par défaut. Elle transmet le mot de passe SSH à `sudo`; le compte distant doit être autorisé à utiliser `sudo` et utiliser le même mot de passe.
+Les mots de passe enregistrés dans `data/soomcast.db` sont chiffrés avec
+AES-256-GCM. La clé de chiffrement est dérivée de `SOOMCAST_MASTER_KEY` avec
+Argon2id. Générez une clé aléatoire **une seule fois** et gardez-en une
+sauvegarde dans un gestionnaire de secrets :
 
-## Compiler et lancer
+```sh
+openssl rand -base64 32
+```
+
+À chaque session, chargez la même valeur depuis votre gestionnaire de secrets
+sans l'afficher dans l'historique du shell :
+
+```sh
+printf 'SOOMCAST_MASTER_KEY: '
+read -rs SOOMCAST_MASTER_KEY
+export SOOMCAST_MASTER_KEY
+printf '\n'
+```
+
+Ne régénérez jamais la clé après avoir enregistré des mots de passe. Si elle est
+absente, l'interface affiche
+un avertissement : les mots de passe déjà chiffrés sont inaccessibles tant que
+la clé manque et il est impossible d'enregistrer un nouveau mot de passe. Les machines configurées
+avec une clé SSH ou `SOOMCAST_SSH_PASS` peuvent toujours être utilisées. La
+perte de `SOOMCAST_MASTER_KEY` rend les mots de passe enregistrés irrécupérables.
+
+Les anciennes bases avec mots de passe en clair sont migrées au démarrage si
+`SOOMCAST_MASTER_KEY` est définie. Sans cette clé, SoomCast refuse de les ouvrir
+et indique comment procéder. La variable `SOOMCAST_SSH_PASS` reste disponible
+comme mot de passe SSH de repli, mais sa valeur n'est pas copiée dans SQLite.
+`data/` est ignoré par Git et protégé par les permissions du compte utilisateur;
+ne partagez pas ce dossier.
+
+La case « Exécuter avec sudo » est facultative et décochée par défaut. Elle
+utilise le mot de passe SSH (ou `SOOMCAST_SSH_PASS`) pour `sudo`; l'authentification
+par clé seule nécessite donc un mot de passe disponible pour sudo.
+
+## Compilation et exécution natives (recommandé)
+
+Le lancement natif est recommandé pour une interface graphique Fyne. Sur Linux,
+installez Go, un compilateur C, `pkg-config` et les bibliothèques de développement
+OpenGL et X11/Wayland requises par Fyne. Puis, depuis la racine du dépôt :
 
 ```sh
 go mod tidy
+printf 'SOOMCAST_MASTER_KEY: '
+read -rs SOOMCAST_MASTER_KEY
+export SOOMCAST_MASTER_KEY
+printf '\n'
+go run .
+```
+
+Pour construire puis lancer un binaire :
+
+```sh
 go build -o SoomCast .
 ./SoomCast
 ```
 
-Ou lancer directement avec `go run .`. Sur Linux, Fyne nécessite un compilateur C et les bibliothèques de développement OpenGL et X11/Wayland.
+Configurez `SOOMCAST_MASTER_KEY` dans votre environnement persistant avant les
+prochains lancements. Vous pouvez aussi définir `SOOMCAST_SSH_PASS` si vous
+souhaitez utiliser le mot de passe SSH de repli. Dans l'interface, le chemin de
+la clé privée SSH est facultatif.
 
 ## Utiliser Docker
 
-Le Dockerfile installe les dépendances natives, compile l'application et fournit les bibliothèques nécessaires à son exécution :
+Le `Dockerfile` utilise deux étapes : une image Go avec les dépendances natives
+pour compiler, puis une image Debian réduite avec les bibliothèques d'exécution.
+La compilation native reste préférable pour le bureau. Docker peut aussi servir
+à compiler un binaire Linux :
+
+```sh
+docker build --target build -t soomcast-builder .
+container_id="$(docker create soomcast-builder)"
+docker cp "$container_id:/out/soomcast" ./SoomCast
+docker rm "$container_id"
+```
+
+Pour lancer l'interface depuis le conteneur, `docker compose` partage le socket
+X11/XWayland, `data/` et `~/.ssh/known_hosts`. Cette configuration utilise
+XWayland sur une session Wayland; elle ne monte pas directement le socket
+Wayland. Depuis une session graphique X11 ou Wayland avec XWayland :
 
 ```sh
 mkdir -p data
+printf 'SOOMCAST_MASTER_KEY: '
+read -rs SOOMCAST_MASTER_KEY
+export SOOMCAST_MASTER_KEY
+printf '\n'
 xhost +si:localuser:"$(id -un)"
 SOOMCAST_UID="$(id -u)" SOOMCAST_GID="$(id -g)" docker compose up --build
 xhost -si:localuser:"$(id -un)"
 ```
 
-Cette commande suppose une session graphique X11 ou XWayland. Elle monte `data/` dans le conteneur pour conserver la base entre les lancements, et utilise l'UID/GID de l'utilisateur hôte pour garder les fichiers accessibles. `SOOMCAST_SSH_PASS`, si définie dans le shell, est transmise au conteneur sans être enregistrée dans le YAML.
+Compose transmet `SOOMCAST_MASTER_KEY` et, si elle est définie,
+`SOOMCAST_SSH_PASS` au conteneur sans les enregistrer dans le fichier YAML.
+Utilisez la même clé maître que pour les lancements natifs partageant le même
+dossier `data/`.
+Le formulaire attend un chemin visible depuis le conteneur. Compose ne monte pas
+de clé privée SSH par défaut; si nécessaire, ajoutez uniquement le fichier de
+clé concerné comme volume en lecture seule et utilisez son chemin dans le
+conteneur. Évitez de monter l'ensemble de `~/.ssh`.
+
+## Tests
+
+Pour formater, analyser et tester le code :
+
+```sh
+gofmt -w main.go types.go ssh.go store.go *_test.go
+go vet ./...
+go test -v ./...
+```
+
+Voir [ARBORESCENCE.md](ARBORESCENCE.md) pour le rôle des fichiers du projet.

@@ -9,6 +9,7 @@ services:
       DISPLAY: ${DISPLAY:-:0}
       HOME: /home/soomcast
       XDG_CONFIG_HOME: /app/data/config
+      SOOMCAST_MASTER_KEY: ${SOOMCAST_MASTER_KEY:-}
       SOOMCAST_SSH_PASS: ${SOOMCAST_SSH_PASS:-}
     volumes:
       - type: bind

@@ -13,6 +13,7 @@ type Target struct {
 	Addr     string
 	User     string
 	Password string
+	KeyPath  string
 	Selected bool
 }
 

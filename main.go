@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
@@ -21,21 +23,26 @@ type machineEntry struct {
 }
 
 type desktopApp struct {
-	window        fyne.Window
-	store         *targetStore
-	machines      []*machineEntry
-	nameEntry     *widget.Entry
-	addressEntry  *widget.Entry
-	userEntry     *widget.Entry
-	passwordEntry *widget.Entry
-	commandEntry  *widget.Entry
-	historyEntry  *widget.Entry
-	outputEntry   *widget.Entry
-	machineList   *fyne.Container
-	executeButton *widget.Button
-	sudoCheck     *widget.Check
-	running       bool
+	window          fyne.Window
+	store           *targetStore
+	machines        []*machineEntry
+	nameEntry       *widget.Entry
+	addressEntry    *widget.Entry
+	userEntry       *widget.Entry
+	passwordEntry   *widget.Entry
+	keyPathEntry    *widget.Entry
+	commandEntry    *widget.Entry
+	historyEntry    *widget.Entry
+	outputEntry     *widget.Entry
+	machineList     *fyne.Container
+	executeButton   *widget.Button
+	cancelButton    *widget.Button
+	sudoCheck       *widget.Check
+	running         bool
+	cancelExecution context.CancelFunc
 }
+
+const commandTimeout = 2 * time.Minute
 
 func main() {
 	if err := run(); err != nil {
@@ -44,8 +51,9 @@ func main() {
 }
 
 func run() (runErr error) {
-	store, err := openTargetStore(databasePath)
+	store, err := openTargetStore(databasePath, os.Getenv("SOOMCAST_MASTER_KEY"))
 	if err != nil {
+		showStartupError(err)
 		return err
 	}
 	defer func() {
@@ -54,11 +62,9 @@ func run() (runErr error) {
 		}
 	}()
 
-	if err := store.persistFallbackPassword(os.Getenv("SOOMCAST_SSH_PASS")); err != nil {
-		return err
-	}
 	targets, err := store.listTargets()
 	if err != nil {
+		showStartupError(err)
 		return err
 	}
 
@@ -70,6 +76,18 @@ func run() (runErr error) {
 	ui.build()
 	window.ShowAndRun()
 	return nil
+}
+
+func showStartupError(err error) {
+	application := app.NewWithID("com.soomcast.desktop")
+	window := application.NewWindow("SoomCast")
+	window.SetContent(container.NewVBox(
+		widget.NewLabel("Impossible d'ouvrir la base de données :"),
+		widget.NewLabel(err.Error()),
+		widget.NewButton("Quitter", application.Quit),
+	))
+	window.Resize(fyne.NewSize(640, 180))
+	window.ShowAndRun()
 }
 
 func newDesktopApp(window fyne.Window, store *targetStore, targets []Target) *desktopApp {
@@ -91,17 +109,26 @@ func (ui *desktopApp) build() {
 	ui.userEntry = widget.NewEntry()
 	ui.userEntry.SetPlaceHolder("Utilisateur SSH")
 	ui.passwordEntry = widget.NewPasswordEntry()
-	ui.passwordEntry.SetPlaceHolder("Mot de passe (ou SOOMCAST_SSH_PASS)")
+	ui.passwordEntry.SetPlaceHolder("Mot de passe")
+	ui.keyPathEntry = widget.NewEntry()
+	ui.keyPathEntry.SetPlaceHolder("Chemin de la clé SSH (facultatif)")
 
 	addButton := widget.NewButton("Ajouter", ui.addMachineFromForm)
-	form := container.NewGridWithColumns(5,
+	form := container.NewGridWithColumns(6,
 		ui.nameEntry,
 		ui.addressEntry,
 		ui.userEntry,
 		ui.passwordEntry,
+		ui.keyPathEntry,
 		addButton,
 	)
-	formCard := widget.NewCard("Ajouter une machine", "", form)
+	formContent := container.NewVBox(form)
+	if !ui.store.hasEncryptionKey() {
+		formContent.Add(widget.NewLabel(
+			"SOOMCAST_MASTER_KEY n'est pas définie : les mots de passe enregistrés sont inaccessibles tant que la clé manque et aucun nouveau mot de passe ne sera sauvegardé. Configurez une clé maître pour les chiffrer.",
+		))
+	}
+	formCard := widget.NewCard("Ajouter une machine", "", formContent)
 
 	ui.machineList = container.NewVBox()
 	machineCard := widget.NewCard("Machines", "", container.NewScroll(ui.machineList))
@@ -124,6 +151,8 @@ func (ui *desktopApp) build() {
 	ui.executeButton = widget.NewButton("Exécuter", func() {
 		ui.executeCommand(ui.commandEntry.Text)
 	})
+	ui.cancelButton = widget.NewButton("Annuler", ui.cancelCommand)
+	ui.cancelButton.Disable()
 
 	ui.sudoCheck = widget.NewCheck("Exécuter avec sudo (mot de passe SSH)", nil)
 	quickCommands := container.NewHBox(
@@ -133,7 +162,8 @@ func (ui *desktopApp) build() {
 		widget.NewButton("df -h", func() { ui.executeCommand("df -h") }),
 		widget.NewButton("docker ps", func() { ui.executeCommand("docker ps") }),
 	)
-	commandBar := container.NewBorder(nil, quickCommands, nil, ui.executeButton, ui.commandEntry)
+	commandButtons := container.NewHBox(ui.cancelButton, ui.executeButton)
+	commandBar := container.NewBorder(nil, quickCommands, nil, commandButtons, ui.commandEntry)
 
 	leftPanel := container.NewVSplit(machineCard, historyCard)
 	leftPanel.Offset = 0.58
@@ -158,17 +188,15 @@ func (ui *desktopApp) addMachineFromForm() {
 		return
 	}
 	user := strings.TrimSpace(ui.userEntry.Text)
+	keyPath := strings.TrimSpace(ui.keyPathEntry.Text)
 	if name == "" || user == "" {
 		dialog.ShowError(fmt.Errorf("le nom et l'utilisateur SSH sont obligatoires"), ui.window)
 		return
 	}
 	password := ui.passwordEntry.Text
-	if password == "" && os.Getenv("SOOMCAST_SSH_PASS") == "" {
-		dialog.ShowError(fmt.Errorf("saisissez un mot de passe ou définissez SOOMCAST_SSH_PASS"), ui.window)
+	if password == "" && keyPath == "" && os.Getenv("SOOMCAST_SSH_PASS") == "" {
+		dialog.ShowError(fmt.Errorf("saisissez un mot de passe, un chemin de clé SSH ou définissez SOOMCAST_SSH_PASS"), ui.window)
 		return
-	}
-	if password == "" {
-		password = os.Getenv("SOOMCAST_SSH_PASS")
 	}
 
 	target, err := ui.store.addTarget(Target{
@@ -176,6 +204,7 @@ func (ui *desktopApp) addMachineFromForm() {
 		Addr:     address,
 		User:     user,
 		Password: password,
+		KeyPath:  keyPath,
 	})
 	if err != nil {
 		dialog.ShowError(err, ui.window)
@@ -186,6 +215,7 @@ func (ui *desktopApp) addMachineFromForm() {
 	ui.addressEntry.SetText("")
 	ui.userEntry.SetText("")
 	ui.passwordEntry.SetText("")
+	ui.keyPathEntry.SetText("")
 	ui.refreshMachineList()
 }
 
@@ -254,6 +284,7 @@ func (ui *desktopApp) executeCommand(command string) {
 	ui.executeButton.Disable()
 	ui.commandEntry.Disable()
 	ui.sudoCheck.Disable()
+	ui.cancelButton.Enable()
 	ui.commandEntry.SetText("")
 	history := strings.TrimSpace(ui.historyEntry.Text)
 	if history != "" {
@@ -266,14 +297,19 @@ func (ui *desktopApp) executeCommand(command string) {
 	ui.historyEntry.SetText(history + "$ " + historyCommand)
 	ui.outputEntry.SetText("Exécution en cours…")
 	useSudo := ui.sudoCheck.Checked
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	ui.cancelExecution = cancel
 
-	go func(targets []Target, command string, useSudo bool) {
-		results := runOnTargets(targets, command, useSudo)
+	go func(ctx context.Context, targets []Target, command string, useSudo bool) {
+		results := runOnTargets(ctx, targets, command, useSudo)
+		cancel()
 		fyne.Do(func() {
 			ui.running = false
+			ui.cancelExecution = nil
 			ui.executeButton.Enable()
 			ui.commandEntry.Enable()
 			ui.sudoCheck.Enable()
+			ui.cancelButton.Disable()
 			for _, result := range results {
 				for _, entry := range ui.machines {
 					if entry.target.ID != result.TargetID {
@@ -287,8 +323,17 @@ func (ui *desktopApp) executeCommand(command string) {
 					break
 				}
 			}
-			ui.outputEntry.SetText(formatResults(results))
+			ui.outputEntry.SetText(FormatResults(results))
 			ui.refreshMachineList()
 		})
-	}(targets, command, useSudo)
+	}(ctx, targets, command, useSudo)
+}
+
+func (ui *desktopApp) cancelCommand() {
+	if ui.cancelExecution == nil {
+		return
+	}
+	ui.cancelExecution()
+	ui.cancelButton.Disable()
+	ui.outputEntry.SetText("Annulation en cours…")
 }

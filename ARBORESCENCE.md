@@ -17,7 +17,7 @@ SoomCast/
 ├── LICENSE                       # Licence du projet
 ├── .gitignore                    # Fichiers et données locales exclus de Git
 └── data/                         # Données locales, ignorées par Git
-    ├── soomcast.db               # Base SQLite des machines et mots de passe
+    ├── soomcast.db               # Base SQLite des machines et secrets chiffrés
     └── config/
         └── fyne/
             └── com.soomcast.desktop/
@@ -25,16 +25,19 @@ SoomCast/
 ```
 
 Les fichiers sous `data/` sont créés ou utilisés à l'exécution et peuvent ne pas
-être présents dans une nouvelle installation. La base contient les mots de passe
-en clair : ne la partagez pas et ne la versionnez pas.
+être présents dans une nouvelle installation. Les mots de passe de la base sont
+chiffrés avec `SOOMCAST_MASTER_KEY`; gardez cette clé hors du dépôt et ne partagez
+pas le dossier `data/`.
 
 ## Rôle des fichiers Go
 
 - `main.go` construit l'interface, gère les machines et déclenche les commandes
   depuis l'application.
-- `types.go` définit les données partagées et normalise les adresses en `IP:port`.
+- `types.go` définit les données partagées (dont le chemin de clé SSH) et
+  normalise les adresses en `IP:port`.
 - `ssh.go` exécute les commandes sur les machines sélectionnées en parallèle et
   rassemble leurs sorties.
-- `store.go` crée et utilise la base SQLite locale.
+- `store.go` crée et utilise la base SQLite locale; il chiffre les mots de passe
+  et migre les anciennes valeurs enregistrées en clair.
 - Les fichiers `*_test.go` vérifient les fonctionnalités de leurs fichiers Go
   associés.
