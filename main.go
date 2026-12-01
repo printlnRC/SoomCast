@@ -14,6 +14,7 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
+	fyneterminal "github.com/fyne-io/terminal"
 )
 
 type machineEntry struct {
@@ -32,8 +33,8 @@ type desktopApp struct {
 	passwordEntry   *widget.Entry
 	keyPathEntry    *widget.Entry
 	commandEntry    *widget.Entry
-	historyEntry    *widget.Entry
-	outputEntry     *widget.Entry
+	historyEntry    *widget.Label
+	outputEntry     *widget.Label
 	machineList     *fyne.Container
 	executeButton   *widget.Button
 	cancelButton    *widget.Button
@@ -133,15 +134,23 @@ func (ui *desktopApp) build() {
 	ui.machineList = container.NewVBox()
 	machineCard := widget.NewCard("Machines", "", container.NewScroll(ui.machineList))
 
-	ui.historyEntry = widget.NewMultiLineEntry()
-	ui.historyEntry.SetPlaceHolder("Les commandes saisies apparaîtront ici.")
-	ui.historyEntry.Disable()
-	historyCard := widget.NewCard("Historique des commandes", "", ui.historyEntry)
+	ui.historyEntry = widget.NewLabel("")
+	ui.historyEntry.Wrapping = fyne.TextWrapWord
+	ui.historyEntry.Selectable = true
+	historyCard := widget.NewCard(
+		"Historique des commandes",
+		"Les commandes saisies apparaîtront ici.",
+		container.NewScroll(ui.historyEntry),
+	)
 
-	ui.outputEntry = widget.NewMultiLineEntry()
-	ui.outputEntry.SetPlaceHolder("Les résultats des machines sélectionnées apparaîtront ici.")
-	ui.outputEntry.Disable()
-	outputCard := widget.NewCard("Retour des machines", "", ui.outputEntry)
+	ui.outputEntry = widget.NewLabel("")
+	ui.outputEntry.Wrapping = fyne.TextWrapWord
+	ui.outputEntry.Selectable = true
+	outputCard := widget.NewCard(
+		"Retour des machines",
+		"Les résultats des machines sélectionnées apparaîtront ici.",
+		container.NewScroll(ui.outputEntry),
+	)
 
 	ui.commandEntry = widget.NewEntry()
 	ui.commandEntry.SetPlaceHolder("Commande à exécuter sur les machines sélectionnées")
@@ -158,6 +167,8 @@ func (ui *desktopApp) build() {
 	quickCommands := container.NewHBox(
 		widget.NewLabel("Rapide :"),
 		ui.sudoCheck,
+		widget.NewButton("Terminal SSH", ui.openInteractiveTerminal),
+		widget.NewButton("Éditeur multi-machines", ui.openMultiMachineEditor),
 		widget.NewButton("uptime -p", func() { ui.executeCommand("uptime -p") }),
 		widget.NewButton("df -h", func() { ui.executeCommand("df -h") }),
 		widget.NewButton("docker ps", func() { ui.executeCommand("docker ps") }),
@@ -269,12 +280,7 @@ func (ui *desktopApp) executeCommand(command string) {
 		return
 	}
 
-	targets := make([]Target, 0, len(ui.machines))
-	for _, entry := range ui.machines {
-		if entry.target.Selected {
-			targets = append(targets, entry.target)
-		}
-	}
+	targets := ui.selectedTargets()
 	if len(targets) == 0 {
 		dialog.ShowError(fmt.Errorf("sélectionnez au moins une machine"), ui.window)
 		return
@@ -329,6 +335,158 @@ func (ui *desktopApp) executeCommand(command string) {
 	}(ctx, targets, command, useSudo)
 }
 
+func (ui *desktopApp) selectedTargets() []Target {
+	targets := make([]Target, 0, len(ui.machines))
+	for _, entry := range ui.machines {
+		if entry.target.Selected {
+			targets = append(targets, entry.target)
+		}
+	}
+	return targets
+}
+
+func (ui *desktopApp) openMultiMachineEditor() {
+	if ui.running {
+		dialog.ShowInformation("Éditeur multi-machines", "Attendez la fin de l'opération en cours.", ui.window)
+		return
+	}
+
+	pathEntry := widget.NewEntry()
+	pathEntry.SetPlaceHolder("/etc/mon-application/config.conf")
+	contentEntry := widget.NewMultiLineEntry()
+	contentEntry.SetPlaceHolder("Contenu du fichier à écrire sur chaque machine sélectionnée")
+	contentEntry.Wrapping = fyne.TextWrapOff
+	contentEntry.SetMinRowsVisible(16)
+	useSudo := widget.NewCheck("Écrire avec sudo (mot de passe SSH)", nil)
+	useSudo.SetChecked(true)
+	status := widget.NewLabel("Le fichier existant sera remplacé.")
+	saveButton := widget.NewButton("Écrire sur les machines sélectionnées", nil)
+	editorWindow := fyne.CurrentApp().NewWindow("Éditeur multi-machines")
+	editorWindow.Resize(fyne.NewSize(800, 620))
+	saveButton.OnTapped = func() {
+		remotePath := strings.TrimSpace(pathEntry.Text)
+		if remotePath == "" {
+			dialog.ShowError(fmt.Errorf("saisissez le chemin distant du fichier"), editorWindow)
+			return
+		}
+		if ui.running {
+			dialog.ShowInformation("Éditeur multi-machines", "Une opération est déjà en cours.", editorWindow)
+			return
+		}
+		targets := ui.selectedTargets()
+		if len(targets) == 0 {
+			dialog.ShowError(fmt.Errorf("sélectionnez au moins une machine"), editorWindow)
+			return
+		}
+
+		names := make([]string, 0, len(targets))
+		for _, target := range targets {
+			names = append(names, target.Name)
+		}
+		dialog.ShowConfirm(
+			"Confirmer l'écriture",
+			fmt.Sprintf("Remplacer %q sur %d machine(s) : %s ?", remotePath, len(targets), strings.Join(names, ", ")),
+			func(confirmed bool) {
+				if !confirmed {
+					return
+				}
+				ui.writeFileToSelectedTargets(status, saveButton, pathEntry, contentEntry, useSudo, targets, remotePath)
+			},
+			editorWindow,
+		)
+	}
+
+	editorWindow.SetContent(container.NewBorder(
+		container.NewVBox(
+			widget.NewLabel("Chemin distant"),
+			pathEntry,
+			useSudo,
+			status,
+		),
+		saveButton,
+		nil,
+		nil,
+		contentEntry,
+	))
+	editorWindow.Show()
+}
+
+func (ui *desktopApp) writeFileToSelectedTargets(
+	status *widget.Label,
+	saveButton *widget.Button,
+	pathEntry *widget.Entry,
+	contentEntry *widget.Entry,
+	useSudo *widget.Check,
+	targets []Target,
+	remotePath string,
+) {
+	ui.running = true
+	ui.executeButton.Disable()
+	ui.commandEntry.Disable()
+	ui.sudoCheck.Disable()
+	ui.cancelButton.Enable()
+	saveButton.Disable()
+	pathEntry.Disable()
+	contentEntry.Disable()
+	useSudo.Disable()
+
+	history := strings.TrimSpace(ui.historyEntry.Text)
+	if history != "" {
+		history += "\n"
+	}
+	mode := ""
+	if useSudo.Checked {
+		mode = " (sudo)"
+	}
+	ui.historyEntry.SetText(history + "$ Écriture du fichier " + remotePath + mode)
+	ui.outputEntry.SetText("Écriture en cours…")
+	status.SetText("Écriture en cours…")
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	ui.cancelExecution = cancel
+	content := contentEntry.Text
+	withSudo := useSudo.Checked
+
+	go func() {
+		results := writeFilesToTargets(ctx, targets, remotePath, content, withSudo)
+		cancel()
+		fyne.Do(func() {
+			ui.running = false
+			ui.cancelExecution = nil
+			ui.executeButton.Enable()
+			ui.commandEntry.Enable()
+			ui.sudoCheck.Enable()
+			ui.cancelButton.Disable()
+			saveButton.Enable()
+			pathEntry.Enable()
+			contentEntry.Enable()
+			useSudo.Enable()
+			successCount := 0
+			for _, result := range results {
+				for _, entry := range ui.machines {
+					if entry.target.ID != result.TargetID {
+						continue
+					}
+					if result.Err != nil {
+						entry.status.SetText("Erreur")
+					} else {
+						successCount++
+						entry.status.SetText("OK (fichier écrit)")
+					}
+					break
+				}
+			}
+			resultText := FormatFileWriteResults(results)
+			ui.outputEntry.SetText(resultText)
+			status.SetText(fmt.Sprintf(
+				"Terminé : %d réussite(s), %d échec(s). Résultats dans le panneau principal.",
+				successCount,
+				len(results)-successCount,
+			))
+			ui.refreshMachineList()
+		})
+	}()
+}
+
 func (ui *desktopApp) cancelCommand() {
 	if ui.cancelExecution == nil {
 		return
@@ -336,4 +494,61 @@ func (ui *desktopApp) cancelCommand() {
 	ui.cancelExecution()
 	ui.cancelButton.Disable()
 	ui.outputEntry.SetText("Annulation en cours…")
+}
+
+func (ui *desktopApp) openInteractiveTerminal() {
+	if ui.running {
+		dialog.ShowInformation("Terminal SSH", "Attendez la fin de la commande en cours.", ui.window)
+		return
+	}
+
+	selected := make([]Target, 0, 1)
+	for _, entry := range ui.machines {
+		if entry.target.Selected {
+			selected = append(selected, entry.target)
+		}
+	}
+	if len(selected) != 1 {
+		dialog.ShowInformation("Terminal SSH", "Sélectionnez exactement une machine.", ui.window)
+		return
+	}
+	target := selected[0]
+
+	ctx, cancel := context.WithCancel(context.Background())
+	terminalWindow := fyne.CurrentApp().NewWindow("Terminal SSH — " + target.Name)
+	terminalWidget := fyneterminal.New()
+	status := widget.NewLabel("Connexion en cours… Vous pouvez saisir sudo nano test.txt dans ce terminal.")
+	closed := make(chan struct{})
+	terminalWindow.SetOnClosed(func() {
+		close(closed)
+		cancel()
+		terminalWidget.Close()
+	})
+	terminalWindow.SetContent(container.NewBorder(
+		status,
+		widget.NewButton("Déconnecter", terminalWindow.Close),
+		nil,
+		nil,
+		terminalWidget,
+	))
+	terminalWindow.Resize(fyne.NewSize(900, 600))
+	terminalWindow.Show()
+
+	go func() {
+		err := runInteractiveSSH(ctx, target, "", terminalWidget)
+		cancel()
+		fyne.Do(func() {
+			select {
+			case <-closed:
+				return
+			default:
+			}
+			if err != nil {
+				status.SetText("La session SSH s'est terminée avec une erreur.")
+				dialog.ShowError(err, terminalWindow)
+				return
+			}
+			status.SetText("La session SSH est terminée.")
+		})
+	}()
 }

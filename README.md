@@ -4,6 +4,15 @@ Application de bureau Fyne pour administrer plusieurs machines Linux via SSH.
 Les machines sont conservées dans une base SQLite locale; les commandes
 sélectionnées sont exécutées en parallèle. L'interface permet l'authentification
 par mot de passe, clé privée SSH non chiffrée, ou les deux.
+Pour les programmes interactifs comme `nano`, sélectionnez une seule machine et
+ouvrez « Terminal SSH »; la commande s'y saisit directement.
+Pour déployer le même fichier de configuration sur plusieurs machines,
+sélectionnez-les puis ouvrez « Éditeur multi-machines ». Saisissez le chemin et
+le contenu une seule fois; SoomCast confirme les machines ciblées avant
+l'écriture parallèle. L'option `sudo` est activée par défaut dans cet éditeur.
+Les écritures privilégiées utilisent un fichier temporaire SFTP distant, retiré
+après l'opération, afin que le contenu ne soit pas envoyé à `sudo` comme entrée
+de mot de passe.
 
 Les clés d'hôte sont vérifiées avec `~/.ssh/known_hosts`. Connectez-vous d'abord
 aux hôtes avec votre client SSH habituel et vérifiez leurs clés.

@@ -27,6 +27,14 @@ type CommandResult struct {
 	Err        error
 }
 
+type FileWriteResult struct {
+	TargetID   uint64
+	TargetName string
+	Addr       string
+	Path       string
+	Err        error
+}
+
 func normalizeAddress(address string) (string, error) {
 	address = strings.TrimSpace(address)
 	if address == "" {

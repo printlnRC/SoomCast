@@ -109,3 +109,67 @@ func TestRunOnTargetsReturnsCanceledResults(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFilesToTargetsReturnsCanceledResults(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	results := writeFilesToTargets(ctx, []Target{
+		{ID: 1, Name: "one", Addr: "one.example:22", Password: "test"},
+		{ID: 2, Name: "two", Addr: "two.example:22", Password: "test"},
+	}, "/etc/example.conf", "content", true)
+
+	if len(results) != 2 {
+		t.Fatalf("writeFilesToTargets returned %d results, want 2", len(results))
+	}
+	for _, result := range results {
+		if !errors.Is(result.Err, context.Canceled) {
+			t.Errorf("writeFilesToTargets error = %v, want context.Canceled", result.Err)
+		}
+	}
+}
+
+func TestWriteSSHFileRejectsEmptyPath(t *testing.T) {
+	err := writeSSHFile(context.Background(), Target{Name: "server"}, "  ", "", false)
+	if err == nil || !strings.Contains(err.Error(), "chemin distant") {
+		t.Fatalf("writeSSHFile error = %v, want an empty-path error", err)
+	}
+}
+
+func TestFormatFileWriteResults(t *testing.T) {
+	results := []FileWriteResult{
+		{
+			TargetName: "server",
+			Addr:       "server.example:22",
+			Path:       "/etc/example.conf",
+		},
+		{
+			TargetName: "offline",
+			Addr:       "offline.example:22",
+			Path:       "/etc/example.conf",
+			Err:        errors.New("connection refused"),
+		},
+	}
+
+	got := FormatFileWriteResults(results)
+	for _, expected := range []string{
+		"Machine : server (server.example:22)",
+		"Fichier : /etc/example.conf\nStatut : Fichier écrit",
+		"Machine : offline (offline.example:22)",
+		"Statut : Erreur — connection refused",
+	} {
+		if !strings.Contains(got, expected) {
+			t.Errorf("FormatFileWriteResults() = %q, want it to contain %q", got, expected)
+		}
+	}
+}
+
+func TestRunInteractiveSSHReturnsIfAlreadyCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := runInteractiveSSH(ctx, Target{Name: "test"}, "", nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runInteractiveSSH error = %v, want context.Canceled", err)
+	}
+}
