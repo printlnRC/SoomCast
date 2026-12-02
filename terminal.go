@@ -1,3 +1,4 @@
+// Interactive SSH terminal session support for the SoomCast package.
 package main
 
 import (

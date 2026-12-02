@@ -1,3 +1,4 @@
+// Tests for SQLite persistence and encrypted credential storage.
 package main
 
 import (

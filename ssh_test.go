@@ -1,3 +1,4 @@
+// Tests for SSH operations and result formatting.
 package main
 
 import (

@@ -1,3 +1,4 @@
+// Shared data types and address normalization for the SoomCast package.
 package main
 
 import (
@@ -7,6 +8,7 @@ import (
 	"strings"
 )
 
+// Target contains the connection details and selection state for a machine.
 type Target struct {
 	ID       uint64
 	Name     string
@@ -17,6 +19,7 @@ type Target struct {
 	Selected bool
 }
 
+// CommandResult contains the output and status of a command run on a target.
 type CommandResult struct {
 	TargetID   uint64
 	TargetName string
@@ -27,6 +30,7 @@ type CommandResult struct {
 	Err        error
 }
 
+// FileWriteResult contains the outcome of writing a file to a target.
 type FileWriteResult struct {
 	TargetID   uint64
 	TargetName string

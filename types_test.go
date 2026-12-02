@@ -1,3 +1,4 @@
+// Tests for shared types and address normalization.
 package main
 
 import (

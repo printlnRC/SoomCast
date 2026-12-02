@@ -1,3 +1,4 @@
+// SSH command execution, file transfer, and result formatting for SoomCast.
 package main
 
 import (
@@ -350,6 +351,7 @@ func knownHostsFile() (string, error) {
 	return filepath.Join(home, ".ssh", "known_hosts"), nil
 }
 
+// FormatResults returns a readable summary of command results.
 func FormatResults(results []CommandResult) string {
 	var output strings.Builder
 	for i, result := range results {
@@ -369,6 +371,7 @@ func FormatResults(results []CommandResult) string {
 	return output.String()
 }
 
+// FormatFileWriteResults returns a readable summary of remote file writes.
 func FormatFileWriteResults(results []FileWriteResult) string {
 	var output strings.Builder
 	for i, result := range results {

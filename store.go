@@ -1,3 +1,4 @@
+// SQLite persistence and credential encryption for SoomCast machine targets.
 package main
 
 import (

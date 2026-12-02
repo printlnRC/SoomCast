@@ -1,3 +1,5 @@
+// Package main implements the SoomCast desktop application for managing Linux
+// machines over SSH.
 package main
 
 import (
