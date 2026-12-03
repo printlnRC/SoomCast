@@ -3,6 +3,7 @@
 ```text
 SoomCast/
 ├── main.go                       # Interface graphique Fyne et démarrage de l'application
+├── main_test.go                  # Tests de gestion des commandes rapides
 ├── types.go                      # Types partagés et validation des adresses réseau
 ├── ssh.go                        # Connexions SSH, commandes parallèles et résultats
 ├── terminal.go                   # Session SSH interactive avec pseudo-terminal (PTY)

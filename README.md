@@ -6,6 +6,11 @@ sélectionnées sont exécutées en parallèle. L'interface permet l'authentific
 par mot de passe, clé privée SSH non chiffrée, ou les deux.
 Pour les programmes interactifs comme `nano`, sélectionnez une seule machine et
 ouvrez « Terminal SSH »; la commande s'y saisit directement.
+Les commandes rapides sous la zone de saisie sont personnalisables : ouvrez le
+crayon pour ajouter une commande avec le champ et le bouton « + », ou supprimer
+une commande avec l'icône de corbeille. La liste est conservée dans les
+préférences locales de Fyne; les commandes `uptime -p`, `df -h` et `docker ps`
+sont proposées par défaut au premier lancement.
 Pour déployer le même fichier de configuration sur plusieurs machines,
 sélectionnez-les puis ouvrez « Éditeur multi-machines ». Saisissez le chemin et
 le contenu une seule fois; SoomCast confirme les machines ciblées avant

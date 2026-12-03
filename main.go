@@ -15,6 +15,7 @@ import (
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 	fyneterminal "github.com/fyne-io/terminal"
 )
@@ -26,26 +27,32 @@ type machineEntry struct {
 }
 
 type desktopApp struct {
-	window          fyne.Window
-	store           *targetStore
-	machines        []*machineEntry
-	nameEntry       *widget.Entry
-	addressEntry    *widget.Entry
-	userEntry       *widget.Entry
-	passwordEntry   *widget.Entry
-	keyPathEntry    *widget.Entry
-	commandEntry    *widget.Entry
-	historyEntry    *widget.Label
-	outputEntry     *widget.Label
-	machineList     *fyne.Container
-	executeButton   *widget.Button
-	cancelButton    *widget.Button
-	sudoCheck       *widget.Check
-	running         bool
-	cancelExecution context.CancelFunc
+	window           fyne.Window
+	preferences      fyne.Preferences
+	store            *targetStore
+	machines         []*machineEntry
+	quickCommands    []string
+	nameEntry        *widget.Entry
+	addressEntry     *widget.Entry
+	userEntry        *widget.Entry
+	passwordEntry    *widget.Entry
+	keyPathEntry     *widget.Entry
+	commandEntry     *widget.Entry
+	historyEntry     *widget.Label
+	outputEntry      *widget.Label
+	machineList      *fyne.Container
+	quickCommandList *fyne.Container
+	executeButton    *widget.Button
+	cancelButton     *widget.Button
+	sudoCheck        *widget.Check
+	running          bool
+	cancelExecution  context.CancelFunc
 }
 
 const commandTimeout = 2 * time.Minute
+const quickCommandsPreferenceKey = "quickCommands"
+
+var defaultQuickCommands = []string{"uptime -p", "df -h", "docker ps"}
 
 func main() {
 	if err := run(); err != nil {
@@ -94,9 +101,15 @@ func showStartupError(err error) {
 }
 
 func newDesktopApp(window fyne.Window, store *targetStore, targets []Target) *desktopApp {
+	preferences := fyne.CurrentApp().Preferences()
 	ui := &desktopApp{
-		window: window,
-		store:  store,
+		window:      window,
+		preferences: preferences,
+		store:       store,
+		quickCommands: normalizeQuickCommands(preferences.StringListWithFallback(
+			quickCommandsPreferenceKey,
+			defaultQuickCommands,
+		)),
 	}
 	for _, target := range targets {
 		ui.appendMachine(target)
@@ -166,17 +179,24 @@ func (ui *desktopApp) build() {
 	ui.cancelButton.Disable()
 
 	ui.sudoCheck = widget.NewCheck("Exécuter avec sudo (mot de passe SSH)", nil)
+	ui.quickCommandList = container.NewHBox()
+	ui.refreshQuickCommandButtons()
+	manageQuickCommandsButton := widget.NewButtonWithIcon(
+		"Modifier",
+		theme.DocumentCreateIcon(),
+		ui.openQuickCommandManager,
+	)
 	quickCommands := container.NewHBox(
 		widget.NewLabel("Rapide :"),
 		ui.sudoCheck,
 		widget.NewButton("Terminal SSH", ui.openInteractiveTerminal),
 		widget.NewButton("Éditeur multi-machines", ui.openMultiMachineEditor),
-		widget.NewButton("uptime -p", func() { ui.executeCommand("uptime -p") }),
-		widget.NewButton("df -h", func() { ui.executeCommand("df -h") }),
-		widget.NewButton("docker ps", func() { ui.executeCommand("docker ps") }),
+		ui.quickCommandList,
+		manageQuickCommandsButton,
 	)
 	commandButtons := container.NewHBox(ui.cancelButton, ui.executeButton)
-	commandBar := container.NewBorder(nil, quickCommands, nil, commandButtons, ui.commandEntry)
+	commandEntryRow := container.NewBorder(nil, nil, nil, commandButtons, ui.commandEntry)
+	commandBar := container.NewVBox(commandEntryRow, container.NewHScroll(quickCommands))
 
 	leftPanel := container.NewVSplit(machineCard, historyCard)
 	leftPanel.Offset = 0.58
@@ -345,6 +365,106 @@ func (ui *desktopApp) selectedTargets() []Target {
 		}
 	}
 	return targets
+}
+
+func (ui *desktopApp) openQuickCommandManager() {
+	commandList := container.NewVBox()
+	commandEntry := widget.NewEntry()
+	commandEntry.SetPlaceHolder("Saisissez une commande à ajouter")
+	var refresh func()
+	refresh = func() {
+		commandList.Objects = nil
+		if len(ui.quickCommands) == 0 {
+			commandList.Add(widget.NewLabel("Aucune commande rapide enregistrée."))
+		}
+		for i, command := range ui.quickCommands {
+			index := i
+			removeButton := widget.NewButtonWithIcon("", theme.DeleteIcon(), func() {
+				ui.quickCommands, _ = removeQuickCommand(ui.quickCommands, index)
+				ui.saveQuickCommands()
+				ui.refreshQuickCommandButtons()
+				refresh()
+			})
+			commandList.Add(container.NewBorder(nil, nil, nil, removeButton, widget.NewLabel(command)))
+		}
+		commandList.Refresh()
+	}
+	refresh()
+	addCommand := func() {
+		command := strings.TrimSpace(commandEntry.Text)
+		if command == "" {
+			dialog.ShowError(fmt.Errorf("saisissez une commande à ajouter"), ui.window)
+			return
+		}
+		commands, added := appendQuickCommand(ui.quickCommands, command)
+		if !added {
+			dialog.ShowInformation("Commandes rapides", "Cette commande est déjà enregistrée.", ui.window)
+			return
+		}
+		ui.quickCommands = commands
+		ui.saveQuickCommands()
+		ui.refreshQuickCommandButtons()
+		commandEntry.SetText("")
+		refresh()
+	}
+	commandEntry.OnSubmitted = func(string) {
+		addCommand()
+	}
+	addButton := widget.NewButtonWithIcon("", theme.ContentAddIcon(), addCommand)
+	content := container.NewVBox(
+		container.NewBorder(nil, nil, nil, addButton, commandEntry),
+		widget.NewLabel("Supprimez une commande avec l’icône de corbeille."),
+		container.NewGridWrap(fyne.NewSize(520, 320), container.NewScroll(commandList)),
+	)
+	dialog.NewCustom("Commandes rapides", "Fermer", content, ui.window).Show()
+}
+
+func (ui *desktopApp) refreshQuickCommandButtons() {
+	ui.quickCommandList.Objects = nil
+	for _, command := range ui.quickCommands {
+		savedCommand := command
+		ui.quickCommandList.Add(widget.NewButton(savedCommand, func() {
+			ui.executeCommand(savedCommand)
+		}))
+	}
+	ui.quickCommandList.Refresh()
+}
+
+func (ui *desktopApp) saveQuickCommands() {
+	ui.preferences.SetStringList(quickCommandsPreferenceKey, ui.quickCommands)
+}
+
+func normalizeQuickCommands(commands []string) []string {
+	normalized := make([]string, 0, len(commands))
+	for _, command := range commands {
+		if next, added := appendQuickCommand(normalized, command); added {
+			normalized = next
+		}
+	}
+	return normalized
+}
+
+func appendQuickCommand(commands []string, command string) ([]string, bool) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return commands, false
+	}
+	for _, existing := range commands {
+		if existing == command {
+			return commands, false
+		}
+	}
+	updated := append(append([]string(nil), commands...), command)
+	return updated, true
+}
+
+func removeQuickCommand(commands []string, index int) ([]string, bool) {
+	if index < 0 || index >= len(commands) {
+		return commands, false
+	}
+	updated := append([]string(nil), commands[:index]...)
+	updated = append(updated, commands[index+1:]...)
+	return updated, true
 }
 
 func (ui *desktopApp) openMultiMachineEditor() {
