@@ -301,22 +301,27 @@ func dialSSHClient(ctx context.Context, target Target) (*ssh.Client, string, fun
 
 	connectCtx, cancelConnect := context.WithTimeout(ctx, sshConnectTimeout)
 	defer cancelConnect()
-	netConn, err := (&net.Dialer{}).DialContext(connectCtx, "tcp", target.Addr)
+	clientConn, chans, reqs, err := dialSSHConnection(connectCtx, target.Addr, config)
+	if err != nil {
+		var keyErr *knownhosts.KeyError
+		if errors.As(err, &keyErr) && len(keyErr.Want) > 0 {
+			keyTypes := make([]string, 0, len(keyErr.Want))
+			for _, knownKey := range keyErr.Want {
+				keyTypes = append(keyTypes, knownKey.Key.Type())
+			}
+			algorithms := hostKeyAlgorithmsForKnownKeyTypes(keyTypes)
+			if len(algorithms) > 0 {
+				retryConfig := *config
+				retryConfig.HostKeyAlgorithms = algorithms
+				clientConn, chans, reqs, err = dialSSHConnection(connectCtx, target.Addr, &retryConfig)
+			}
+		}
+	}
 	if err != nil {
 		if ctxErr := connectCtx.Err(); ctxErr != nil {
 			err = ctxErr
 		}
-		return nil, "", nil, fmt.Errorf("connexion à %s: %w", target.Addr, err)
-	}
-
-	stopHandshakeClose := context.AfterFunc(connectCtx, func() {
-		_ = netConn.Close()
-	})
-	clientConn, chans, reqs, err := ssh.NewClientConn(netConn, target.Addr, config)
-	stopHandshakeClose()
-	if err != nil {
-		_ = netConn.Close()
-		if ctxErr := connectCtx.Err(); ctxErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
 		}
 		return nil, "", nil, fmt.Errorf("connexion SSH à %s: %w", target.Addr, err)
@@ -337,6 +342,51 @@ func dialSSHClient(ctx context.Context, target Target) (*ssh.Client, string, fun
 		return nil, "", nil, fmt.Errorf("connexion SSH annulée: %w", err)
 	}
 	return client, password, stopClientClose, nil
+}
+
+func dialSSHConnection(ctx context.Context, address string, config *ssh.ClientConfig) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	netConn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	stopHandshakeClose := context.AfterFunc(ctx, func() {
+		_ = netConn.Close()
+	})
+	clientConn, chans, reqs, err := ssh.NewClientConn(netConn, address, config)
+	stopHandshakeClose()
+	if err != nil {
+		_ = netConn.Close()
+		return nil, nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = clientConn.Close()
+		return nil, nil, nil, err
+	}
+	return clientConn, chans, reqs, nil
+}
+
+func hostKeyAlgorithmsForKnownKeyTypes(keyTypes []string) []string {
+	algorithms := make([]string, 0, len(keyTypes))
+	seen := make(map[string]struct{}, len(keyTypes))
+	add := func(algorithm string) {
+		if _, exists := seen[algorithm]; exists {
+			return
+		}
+		seen[algorithm] = struct{}{}
+		algorithms = append(algorithms, algorithm)
+	}
+
+	for _, keyType := range keyTypes {
+		if keyType == ssh.KeyAlgoRSA {
+			add(ssh.KeyAlgoRSASHA512)
+			add(ssh.KeyAlgoRSASHA256)
+			add(ssh.KeyAlgoRSA)
+			continue
+		}
+		add(keyType)
+	}
+	return algorithms
 }
 
 func shellQuote(value string) string {

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -22,6 +23,25 @@ func TestShellQuote(t *testing.T) {
 		if got := shellQuote(test.input); got != test.want {
 			t.Errorf("shellQuote(%q) = %q, want %q", test.input, got, test.want)
 		}
+	}
+}
+
+func TestHostKeyAlgorithmsForKnownKeyTypes(t *testing.T) {
+	got := hostKeyAlgorithmsForKnownKeyTypes([]string{
+		"ssh-ed25519",
+		"ecdsa-sha2-nistp256",
+		"ssh-rsa",
+		"ssh-ed25519",
+	})
+	want := []string{
+		"ssh-ed25519",
+		"ecdsa-sha2-nistp256",
+		"rsa-sha2-512",
+		"rsa-sha2-256",
+		"ssh-rsa",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("hostKeyAlgorithmsForKnownKeyTypes() = %#v, want %#v", got, want)
 	}
 }
 
