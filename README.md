@@ -4,6 +4,10 @@ Application de bureau Fyne pour administrer plusieurs machines Linux via SSH.
 Les machines sont conservées dans une base SQLite locale; les commandes
 sélectionnées sont exécutées en parallèle. L'interface permet l'authentification
 par mot de passe, clé privée SSH non chiffrée, ou les deux.
+L'onglet « État des serveurs » affiche les jauges CPU, mémoire et espace utilisé
+sur le système de fichiers racine (`/`) de chaque machine enregistrée. Les
+métriques sont collectées en parallèle toutes les 15 secondes tant que cet
+onglet est ouvert.
 Pour les programmes interactifs comme `nano`, sélectionnez une seule machine et
 ouvrez « Terminal SSH »; la commande s'y saisit directement.
 Les commandes rapides sous la zone de saisie sont personnalisables : ouvrez le

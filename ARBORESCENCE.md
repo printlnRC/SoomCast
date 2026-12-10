@@ -3,7 +3,9 @@
 ```text
 SoomCast/
 ├── main.go                       # Interface graphique Fyne et démarrage de l'application
+├── monitoring.go                 # Collecte SSH et analyse des métriques CPU, RAM et disque
 ├── main_test.go                  # Tests de gestion des commandes rapides
+├── monitoring_test.go            # Tests d'analyse des métriques serveur
 ├── types.go                      # Types partagés et validation des adresses réseau
 ├── ssh.go                        # Connexions SSH, commandes parallèles et résultats
 ├── terminal.go                   # Session SSH interactive avec pseudo-terminal (PTY)
@@ -34,11 +36,13 @@ pas le dossier `data/`.
 ## Rôle des fichiers Go
 
 - `main.go` construit l'interface, gère les machines, l'éditeur multi-machines
-  et déclenche les opérations depuis l'application.
+  et les onglets, puis déclenche les opérations depuis l'application.
 - `types.go` définit les données partagées (dont le chemin de clé SSH) et
   normalise les adresses en `IP:port`.
 - `ssh.go` exécute les commandes et écrit les fichiers sur les machines
   sélectionnées en parallèle, puis rassemble les résultats.
+- `monitoring.go` collecte en parallèle les métriques CPU, mémoire et disque
+  des machines, puis valide et analyse les données reçues.
 - `terminal.go` ouvre une session SSH interactive avec un PTY pour les programmes
   comme `nano`, qui ont besoin d'un véritable terminal.
 - `store.go` crée et utilise la base SQLite locale; il chiffre les mots de passe
