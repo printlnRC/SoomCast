@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go ssh.go store.go terminal.go types.go ./
+COPY gauge.go main.go monitoring.go ssh.go store.go terminal.go types.go ./
 RUN CGO_ENABLED=1 go build -o /out/soomcast .
 
 FROM debian:bookworm-slim

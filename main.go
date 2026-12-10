@@ -26,11 +26,30 @@ type machineEntry struct {
 	status    *widget.Label
 }
 
+type monitorCard struct {
+	cpuGauge    *usageGauge
+	cpuLabel    *widget.Label
+	memoryGauge *usageGauge
+	memoryLabel *widget.Label
+	diskGauge   *usageGauge
+	diskLabel   *widget.Label
+	status      *widget.Label
+}
+
 type desktopApp struct {
 	window           fyne.Window
 	preferences      fyne.Preferences
 	store            *targetStore
 	machines         []*machineEntry
+	monitorCards     map[uint64]*monitorCard
+	monitorStates    map[uint64]ServerMetrics
+	monitorContainer *fyne.Container
+	monitorStatus    *widget.Label
+	monitorRefresh   *widget.Button
+	monitorActive    bool
+	monitorInFlight  bool
+	monitorCancel    context.CancelFunc
+	monitorTimer     *time.Timer
 	quickCommands    []string
 	nameEntry        *widget.Entry
 	addressEntry     *widget.Entry
@@ -50,6 +69,7 @@ type desktopApp struct {
 }
 
 const commandTimeout = 2 * time.Minute
+const monitorRefreshInterval = 15 * time.Second
 const quickCommandsPreferenceKey = "quickCommands"
 
 var defaultQuickCommands = []string{"uptime -p", "df -h", "docker ps"}
@@ -167,6 +187,28 @@ func (ui *desktopApp) build() {
 		container.NewScroll(ui.outputEntry),
 	)
 
+	ui.monitorCards = make(map[uint64]*monitorCard)
+	ui.monitorStates = make(map[uint64]ServerMetrics)
+	ui.monitorContainer = container.NewVBox()
+	ui.monitorStatus = widget.NewLabel("Ouvre cet onglet pour lancer la surveillance.")
+	ui.monitorRefresh = widget.NewButton("Actualiser", ui.refreshMonitoring)
+	ui.monitorRefresh.Disable()
+	monitorHeader := container.NewBorder(
+		nil,
+		nil,
+		widget.NewLabel("CPU, mémoire et espace utilisé sur /"),
+		ui.monitorRefresh,
+		ui.monitorStatus,
+	)
+	ui.refreshMonitorCards()
+	monitorContent := container.NewBorder(
+		monitorHeader,
+		nil,
+		nil,
+		nil,
+		container.NewScroll(ui.monitorContainer),
+	)
+
 	ui.commandEntry = widget.NewEntry()
 	ui.commandEntry.SetPlaceHolder("Commande à exécuter sur les machines sélectionnées")
 	ui.commandEntry.OnSubmitted = func(command string) {
@@ -203,13 +245,28 @@ func (ui *desktopApp) build() {
 	mainPanel := container.NewHSplit(leftPanel, outputCard)
 	mainPanel.Offset = 0.43
 
-	ui.window.SetContent(container.NewBorder(
+	terminalContent := container.NewBorder(
 		formCard,
 		commandBar,
 		nil,
 		nil,
 		mainPanel,
-	))
+	)
+	terminalTab := container.NewTabItem("Terminal", terminalContent)
+	monitorTab := container.NewTabItem("État des serveurs", monitorContent)
+	tabs := container.NewAppTabs(terminalTab, monitorTab)
+	tabs.OnSelected = func(selected *container.TabItem) {
+		if selected == monitorTab {
+			ui.startMonitoring()
+		}
+	}
+	tabs.OnUnselected = func(unselected *container.TabItem) {
+		if unselected == monitorTab {
+			ui.stopMonitoring()
+		}
+	}
+	ui.window.SetOnClosed(ui.stopMonitoring)
+	ui.window.SetContent(tabs)
 	ui.refreshMachineList()
 }
 
@@ -244,6 +301,7 @@ func (ui *desktopApp) addMachineFromForm() {
 		return
 	}
 	ui.appendMachine(target)
+	ui.refreshMonitorCards()
 	ui.nameEntry.SetText("")
 	ui.addressEntry.SetText("")
 	ui.userEntry.SetText("")
@@ -286,6 +344,8 @@ func (ui *desktopApp) removeMachine(target *machineEntry) {
 				return
 			}
 			ui.machines = append(ui.machines[:i], ui.machines[i+1:]...)
+			delete(ui.monitorStates, entry.target.ID)
+			ui.refreshMonitorCards()
 			ui.refreshMachineList()
 			return
 		}
@@ -365,6 +425,150 @@ func (ui *desktopApp) selectedTargets() []Target {
 		}
 	}
 	return targets
+}
+
+func (ui *desktopApp) startMonitoring() {
+	ui.monitorActive = true
+	ui.monitorRefresh.Enable()
+	ui.refreshMonitoring()
+}
+
+func (ui *desktopApp) stopMonitoring() {
+	ui.monitorActive = false
+	if ui.monitorTimer != nil {
+		ui.monitorTimer.Stop()
+		ui.monitorTimer = nil
+	}
+	if ui.monitorCancel != nil {
+		ui.monitorCancel()
+	}
+}
+
+func (ui *desktopApp) refreshMonitoring() {
+	if !ui.monitorActive || ui.monitorInFlight {
+		return
+	}
+	targets := make([]Target, 0, len(ui.machines))
+	for _, entry := range ui.machines {
+		targets = append(targets, entry.target)
+	}
+	if len(targets) == 0 {
+		ui.monitorStatus.SetText("Aucune machine enregistrée.")
+		ui.refreshMonitorCards()
+		return
+	}
+
+	ui.monitorInFlight = true
+	ui.monitorRefresh.Disable()
+	ui.monitorStatus.SetText("Récupération des métriques…")
+	ctx, cancel := context.WithTimeout(context.Background(), monitoringCommandTimeout)
+	ui.monitorCancel = cancel
+
+	go func() {
+		results := collectMetricsOnTargets(ctx, targets)
+		cancel()
+		fyne.Do(func() {
+			ui.monitorInFlight = false
+			ui.monitorCancel = nil
+			if !ui.monitorActive {
+				return
+			}
+			ui.monitorRefresh.Enable()
+			now := time.Now()
+			for _, result := range results {
+				ui.monitorStates[result.TargetID] = result
+				if result.Err != nil {
+					continue
+				}
+				if result.CollectedAt.After(now) {
+					now = result.CollectedAt
+				}
+			}
+			ui.refreshMonitorCards()
+			ui.monitorStatus.SetText("Dernière mise à jour : " + now.Format("15:04:05"))
+			ui.monitorTimer = time.AfterFunc(monitorRefreshInterval, func() {
+				fyne.Do(func() {
+					ui.refreshMonitoring()
+				})
+			})
+		})
+	}()
+}
+
+func (ui *desktopApp) refreshMonitorCards() {
+	if ui.monitorContainer == nil {
+		return
+	}
+	ui.monitorContainer.Objects = nil
+	ui.monitorCards = make(map[uint64]*monitorCard, len(ui.machines))
+	if len(ui.machines) == 0 {
+		ui.monitorContainer.Add(widget.NewLabel("Ajoute une machine pour afficher ses métriques."))
+		ui.monitorContainer.Refresh()
+		return
+	}
+
+	cards := make([]fyne.CanvasObject, 0, len(ui.machines))
+	for _, machine := range ui.machines {
+		metricsCard := &monitorCard{
+			cpuGauge:    newUsageGauge("CPU"),
+			cpuLabel:    widget.NewLabel("En attente"),
+			memoryGauge: newUsageGauge("RAM"),
+			memoryLabel: widget.NewLabel("En attente"),
+			diskGauge:   newUsageGauge("DISQUE /"),
+			diskLabel:   widget.NewLabel("En attente"),
+			status:      widget.NewLabel("En attente de mesures"),
+		}
+		ui.monitorCards[machine.target.ID] = metricsCard
+		cardContent := container.NewVBox(
+			container.NewGridWithColumns(3,
+				container.NewVBox(metricsCard.cpuGauge, metricsCard.cpuLabel),
+				container.NewVBox(metricsCard.memoryGauge, metricsCard.memoryLabel),
+				container.NewVBox(metricsCard.diskGauge, metricsCard.diskLabel),
+			),
+			metricsCard.status,
+		)
+		cards = append(cards, widget.NewCard(
+			machine.target.Name,
+			machine.target.Addr,
+			cardContent,
+		))
+	}
+	ui.monitorContainer.Add(container.NewGridWithColumns(2, cards...))
+	for id, metricsCard := range ui.monitorCards {
+		if metrics, ok := ui.monitorStates[id]; ok {
+			updateMonitorCard(metricsCard, metrics)
+		}
+	}
+	ui.monitorContainer.Refresh()
+}
+
+func updateMonitorCard(card *monitorCard, metrics ServerMetrics) {
+	if metrics.Err != nil {
+		card.cpuGauge.SetUnavailable()
+		card.memoryGauge.SetUnavailable()
+		card.diskGauge.SetUnavailable()
+		card.cpuLabel.SetText("Indisponible")
+		card.memoryLabel.SetText("Indisponible")
+		card.diskLabel.SetText("Indisponible")
+		card.status.SetText("Erreur : " + metrics.Err.Error())
+		return
+	}
+
+	card.cpuGauge.SetValue(metrics.CPUPercent)
+	card.cpuLabel.SetText("Utilisation processeur")
+	card.memoryGauge.SetValue(metrics.MemoryPercent)
+	card.memoryLabel.SetText(fmt.Sprintf(
+		"%.0f / %.0f Gio",
+		float64(metrics.MemoryUsedKB)/1024/1024,
+		float64(metrics.MemoryTotalKB)/1024/1024,
+	))
+	card.diskGauge.SetValue(metrics.DiskPercent)
+	card.diskLabel.SetText(fmt.Sprintf(
+		"%.1f / %.1f Gio",
+		float64(metrics.DiskUsedKB)/1024/1024,
+		float64(metrics.DiskTotalKB)/1024/1024,
+	))
+	card.status.SetText("Mesure reçue")
 }
 
 func (ui *desktopApp) openQuickCommandManager() {
