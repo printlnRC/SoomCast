@@ -27,11 +27,11 @@ type machineEntry struct {
 }
 
 type monitorCard struct {
-	cpuBar      *widget.ProgressBar
+	cpuGauge    *usageGauge
 	cpuLabel    *widget.Label
-	memoryBar   *widget.ProgressBar
+	memoryGauge *usageGauge
 	memoryLabel *widget.Label
-	diskBar     *widget.ProgressBar
+	diskGauge   *usageGauge
 	diskLabel   *widget.Label
 	status      *widget.Label
 }
@@ -510,25 +510,21 @@ func (ui *desktopApp) refreshMonitorCards() {
 	cards := make([]fyne.CanvasObject, 0, len(ui.machines))
 	for _, machine := range ui.machines {
 		metricsCard := &monitorCard{
-			cpuBar:      widget.NewProgressBar(),
-			cpuLabel:    widget.NewLabel("CPU : en attente"),
-			memoryBar:   widget.NewProgressBar(),
-			memoryLabel: widget.NewLabel("Mémoire : en attente"),
-			diskBar:     widget.NewProgressBar(),
-			diskLabel:   widget.NewLabel("Disque / : en attente"),
+			cpuGauge:    newUsageGauge("CPU"),
+			cpuLabel:    widget.NewLabel("En attente"),
+			memoryGauge: newUsageGauge("RAM"),
+			memoryLabel: widget.NewLabel("En attente"),
+			diskGauge:   newUsageGauge("DISQUE /"),
+			diskLabel:   widget.NewLabel("En attente"),
 			status:      widget.NewLabel("En attente de mesures"),
 		}
 		ui.monitorCards[machine.target.ID] = metricsCard
 		cardContent := container.NewVBox(
-			widget.NewLabel("CPU"),
-			metricsCard.cpuBar,
-			metricsCard.cpuLabel,
-			widget.NewLabel("RAM"),
-			metricsCard.memoryBar,
-			metricsCard.memoryLabel,
-			widget.NewLabel("Disque /"),
-			metricsCard.diskBar,
-			metricsCard.diskLabel,
+			container.NewGridWithColumns(3,
+				container.NewVBox(metricsCard.cpuGauge, metricsCard.cpuLabel),
+				container.NewVBox(metricsCard.memoryGauge, metricsCard.memoryLabel),
+				container.NewVBox(metricsCard.diskGauge, metricsCard.diskLabel),
+			),
 			metricsCard.status,
 		)
 		cards = append(cards, widget.NewCard(
@@ -548,29 +544,27 @@ func (ui *desktopApp) refreshMonitorCards() {
 
 func updateMonitorCard(card *monitorCard, metrics ServerMetrics) {
 	if metrics.Err != nil {
-		card.cpuBar.SetValue(0)
-		card.memoryBar.SetValue(0)
-		card.diskBar.SetValue(0)
-		card.cpuLabel.SetText("CPU : indisponible")
-		card.memoryLabel.SetText("Mémoire : indisponible")
-		card.diskLabel.SetText("Disque / : indisponible")
+		card.cpuGauge.SetUnavailable()
+		card.memoryGauge.SetUnavailable()
+		card.diskGauge.SetUnavailable()
+		card.cpuLabel.SetText("Indisponible")
+		card.memoryLabel.SetText("Indisponible")
+		card.diskLabel.SetText("Indisponible")
 		card.status.SetText("Erreur : " + metrics.Err.Error())
 		return
 	}
 
-	card.cpuBar.SetValue(metrics.CPUPercent / 100)
-	card.cpuLabel.SetText(fmt.Sprintf("CPU : %.1f %%", metrics.CPUPercent))
-	card.memoryBar.SetValue(metrics.MemoryPercent / 100)
+	card.cpuGauge.SetValue(metrics.CPUPercent)
+	card.cpuLabel.SetText("Utilisation processeur")
+	card.memoryGauge.SetValue(metrics.MemoryPercent)
 	card.memoryLabel.SetText(fmt.Sprintf(
-		"Mémoire : %.1f %% (%.0f / %.0f Gio)",
-		metrics.MemoryPercent,
+		"%.0f / %.0f Gio",
 		float64(metrics.MemoryUsedKB)/1024/1024,
 		float64(metrics.MemoryTotalKB)/1024/1024,
 	))
-	card.diskBar.SetValue(metrics.DiskPercent / 100)
+	card.diskGauge.SetValue(metrics.DiskPercent)
 	card.diskLabel.SetText(fmt.Sprintf(
-		"Disque / : %.1f %% (%.1f / %.1f Gio)",
-		metrics.DiskPercent,
+		"%.1f / %.1f Gio",
 		float64(metrics.DiskUsedKB)/1024/1024,
 		float64(metrics.DiskTotalKB)/1024/1024,
 	))
