@@ -18,9 +18,32 @@ awk '/^cpu / { total=0; for (i=2; i<=NF; i++) total+=$i; idle=$5+$6; printf "CPU
 awk '/^MemTotal:/ { total=$2 } /^MemAvailable:/ { available=$2; found=1 } END { if (total > 0 && found && available <= total) printf "MEM %.2f %d %d\n", (total-available)*100/total, total-available, total; else exit 1 }' /proc/meminfo
 df -Pk / | awk 'NR == 2 { gsub(/%/, "", $5); printf "DISK %s %s %s\n", $5, $3, $2 }'`
 
+const dockerMonitoringCommand = `if command -v docker >/dev/null 2>&1; then
+  if containers=$(docker ps -aq 2>/dev/null) && running=$(docker ps -q 2>/dev/null); then
+    total=$(printf '%s\n' "$containers" | awk 'NF { count++ } END { print count+0 }')
+    active=$(printf '%s\n' "$running" | awk 'NF { count++ } END { print count+0 }')
+    printf "DOCKER %s %s\n" "$total" "$active"
+  else
+    printf "DOCKER_ERROR\n"
+  fi
+else
+  printf "DOCKER_UNAVAILABLE\n"
+fi`
+
+func monitoringCommandForDocker(enabled bool) string {
+	if !enabled {
+		return monitoringCommand
+	}
+	return monitoringCommand + "\n" + dockerMonitoringCommand
+}
+
 const monitoringCommandTimeout = 12 * time.Second
 
-func collectMetricsOnTargets(ctx context.Context, targets []Target) []ServerMetrics {
+func collectMetricsOnTargets(
+	ctx context.Context,
+	targets []Target,
+	dockerEnabledTargets map[uint64]bool,
+) []ServerMetrics {
 	var wg sync.WaitGroup
 	resultsCh := make(chan ServerMetrics, len(targets))
 
@@ -33,7 +56,12 @@ func collectMetricsOnTargets(ctx context.Context, targets []Target) []ServerMetr
 				TargetName: target.Name,
 				Addr:       target.Addr,
 			}
-			stdout, stderr, exitCode, err := runSSHCommand(ctx, target, monitoringCommand, false)
+			stdout, stderr, exitCode, err := runSSHCommand(
+				ctx,
+				target,
+				monitoringCommandForDocker(dockerEnabledTargets[target.ID]),
+				false,
+			)
 			if err != nil {
 				result.Err = fmt.Errorf("collecte des métriques: %w: %s", err, displayOutput(stderr))
 			} else if exitCode != 0 {
@@ -72,6 +100,7 @@ func parseServerMetrics(output string) (ServerMetrics, error) {
 		metrics   ServerMetrics
 		gotMemory bool
 		gotDisk   bool
+		gotDocker bool
 	)
 
 	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
@@ -141,6 +170,39 @@ func parseServerMetrics(output string) (ServerMetrics, error) {
 			metrics.DiskUsedKB = used
 			metrics.DiskTotalKB = total
 			gotDisk = true
+		case "DOCKER":
+			if gotDocker {
+				return ServerMetrics{}, fmt.Errorf("mesure Docker dupliquée")
+			}
+			if len(fields) != 3 {
+				return ServerMetrics{}, fmt.Errorf("sortie Docker invalide %q", line)
+			}
+			total, err := strconv.ParseUint(fields[1], 10, 64)
+			if err != nil {
+				return ServerMetrics{}, fmt.Errorf("nombre total de conteneurs Docker invalide: %w", err)
+			}
+			running, err := strconv.ParseUint(fields[2], 10, 64)
+			if err != nil || running > total {
+				return ServerMetrics{}, fmt.Errorf("nombre de conteneurs Docker en cours invalide %q", fields[2])
+			}
+			metrics.DockerTotal = total
+			metrics.DockerRunning = running
+			metrics.DockerCollected = true
+			gotDocker = true
+		case "DOCKER_UNAVAILABLE":
+			if gotDocker || len(fields) != 1 {
+				return ServerMetrics{}, fmt.Errorf("sortie Docker indisponible invalide %q", line)
+			}
+			metrics.DockerErr = fmt.Errorf("Docker n'est pas installé")
+			metrics.DockerCollected = true
+			gotDocker = true
+		case "DOCKER_ERROR":
+			if gotDocker || len(fields) != 1 {
+				return ServerMetrics{}, fmt.Errorf("sortie d'erreur Docker invalide %q", line)
+			}
+			metrics.DockerErr = fmt.Errorf("Docker est inaccessible (daemon arrêté ou permissions insuffisantes)")
+			metrics.DockerCollected = true
+			gotDocker = true
 		}
 	}
 
@@ -152,6 +214,9 @@ func parseServerMetrics(output string) (ServerMetrics, error) {
 	}
 	if !gotDisk {
 		return ServerMetrics{}, fmt.Errorf("mesure disque absente")
+	}
+	if !gotDocker {
+		metrics.DockerCollected = false
 	}
 	totalDelta := cpuTotal[1] - cpuTotal[0]
 	if cpuTotal[1] <= cpuTotal[0] || cpuIdle[1] < cpuIdle[0] || totalDelta == 0 {

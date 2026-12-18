@@ -5,9 +5,12 @@ Les machines sont conservées dans une base SQLite locale; les commandes
 sélectionnées sont exécutées en parallèle. L'interface permet l'authentification
 par mot de passe, clé privée SSH non chiffrée, ou les deux.
 L'onglet « État des serveurs » affiche les jauges CPU, mémoire et espace utilisé
-sur le système de fichiers racine (`/`) de chaque machine enregistrée. Les
+sur le système de fichiers racine (`/`) de chaque machine enregistrée. Un bouton
+« Ajouter Docker » sur chaque carte active un indicateur persistant du nombre de
+conteneurs total et en cours; l'indicateur reste propre à chaque machine. Les
 métriques sont collectées en parallèle toutes les 15 secondes tant que cet
-onglet est ouvert.
+onglet est ouvert. L'absence ou l'inaccessibilité de Docker n'empêche pas
+l'affichage des autres métriques.
 Pour les programmes interactifs comme `nano`, sélectionnez une seule machine et
 ouvrez « Terminal SSH »; la commande s'y saisit directement.
 Les commandes rapides sous la zone de saisie sont personnalisables : ouvrez le
