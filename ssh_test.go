@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -155,6 +156,22 @@ func TestWriteSSHFileRejectsEmptyPath(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "chemin distant") {
 		t.Fatalf("writeSSHFile error = %v, want an empty-path error", err)
 	}
+}
+
+func TestSessionCloseError(t *testing.T) {
+	t.Run("EOF after remote session completion is benign", func(t *testing.T) {
+		if err := sessionCloseError(io.EOF); err != nil {
+			t.Fatalf("sessionCloseError(io.EOF) = %v, want nil", err)
+		}
+	})
+
+	t.Run("other close errors are retained", func(t *testing.T) {
+		closeErr := errors.New("connection reset")
+		err := sessionCloseError(closeErr)
+		if !errors.Is(err, closeErr) {
+			t.Fatalf("sessionCloseError() = %v, want wrapped %v", err, closeErr)
+		}
+	})
 }
 
 func TestFormatFileWriteResults(t *testing.T) {

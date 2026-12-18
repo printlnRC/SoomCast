@@ -225,8 +225,8 @@ func writeSSHFile(ctx context.Context, target Target, remotePath, content string
 		return fmt.Errorf("création de session SSH pour l'écriture privilégiée: %w", err)
 	}
 	defer func() {
-		if err := session.Close(); err != nil {
-			returnErr = errors.Join(returnErr, fmt.Errorf("fermeture de session SSH: %w", err))
+		if err := sessionCloseError(session.Close()); err != nil {
+			returnErr = errors.Join(returnErr, err)
 		}
 	}()
 
@@ -246,6 +246,13 @@ func writeSSHFile(ctx context.Context, target Target, remotePath, content string
 		return fmt.Errorf("exécution de l'écriture avec sudo: %w", err)
 	}
 	return nil
+}
+
+func sessionCloseError(err error) error {
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	return fmt.Errorf("fermeture de session SSH: %w", err)
 }
 
 func wrapError(message string, err error) error {
