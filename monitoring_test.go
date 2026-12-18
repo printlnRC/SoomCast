@@ -12,6 +12,7 @@ func TestParseServerMetrics(t *testing.T) {
 		"CPU 1200 600",
 		"MEM 75.00 768 1024",
 		"DISK 42 4200 10000",
+		"DOCKER 5 4",
 	}, "\n")
 
 	got, err := parseServerMetrics(output)
@@ -29,6 +30,9 @@ func TestParseServerMetrics(t *testing.T) {
 		t.Errorf("disk metrics = (%v, %d, %d), want (42, 4200, 10000)",
 			got.DiskPercent, got.DiskUsedKB, got.DiskTotalKB)
 	}
+	if got.DockerTotal != 5 || got.DockerRunning != 4 {
+		t.Errorf("Docker metrics = (%d, %d), want (5, 4)", got.DockerTotal, got.DockerRunning)
+	}
 }
 
 func TestParseServerMetricsWithCommaDecimal(t *testing.T) {
@@ -37,6 +41,7 @@ func TestParseServerMetricsWithCommaDecimal(t *testing.T) {
 		"CPU 1200 600",
 		"MEM 11,18 114 1024",
 		"DISK 42 4200 10000",
+		"DOCKER 3 2",
 	}, "\n")
 
 	got, err := parseServerMetrics(output)
@@ -71,7 +76,11 @@ func TestParseServerMetricsRejectsIncompleteOrInvalidOutput(t *testing.T) {
 		},
 		{
 			name:   "invalid CPU delta",
-			output: "CPU 200 100\nCPU 100 50\nMEM 50 500 1000\nDISK 10 100 1000\n",
+			output: "CPU 200 100\nCPU 100 50\nMEM 50 500 1000\nDISK 10 100 1000\nDOCKER 2 1\n",
+		},
+		{
+			name:   "running docker containers exceed total",
+			output: "CPU 100 50\nCPU 200 100\nMEM 50 500 1000\nDISK 10 100 1000\nDOCKER 1 2\n",
 		},
 	}
 
@@ -81,5 +90,32 @@ func TestParseServerMetricsRejectsIncompleteOrInvalidOutput(t *testing.T) {
 				t.Fatal("parseServerMetrics() returned nil error for invalid output")
 			}
 		})
+	}
+}
+
+func TestParseServerMetricsDockerUnavailableDoesNotFailOtherMetrics(t *testing.T) {
+	output := "CPU 100 50\nCPU 200 100\nMEM 50 500 1000\nDISK 10 100 1000\nDOCKER_UNAVAILABLE\n"
+
+	got, err := parseServerMetrics(output)
+	if err != nil {
+		t.Fatalf("parseServerMetrics() error = %v", err)
+	}
+	if got.DockerErr == nil {
+		t.Fatal("DockerErr is nil, want Docker-unavailable status")
+	}
+	if !got.DockerCollected {
+		t.Fatal("DockerCollected is false, want a collected Docker status")
+	}
+	if got.CPUPercent != 50 || got.MemoryPercent != 50 || got.DiskPercent != 10 {
+		t.Errorf("non-Docker metrics were not preserved: %+v", got)
+	}
+}
+
+func TestMonitoringCommandOnlyCollectsDockerWhenEnabled(t *testing.T) {
+	if strings.Contains(monitoringCommandForDocker(false), "docker ps") {
+		t.Error("monitoringCommandForDocker(false) unexpectedly includes Docker commands")
+	}
+	if !strings.Contains(monitoringCommandForDocker(true), "docker ps -aq") {
+		t.Error("monitoringCommandForDocker(true) does not include Docker commands")
 	}
 }

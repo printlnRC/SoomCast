@@ -33,39 +33,43 @@ type monitorCard struct {
 	memoryLabel *widget.Label
 	diskGauge   *usageGauge
 	diskLabel   *widget.Label
+	dockerLabel *widget.Label
 	status      *widget.Label
 }
 
+const dockerIndicatorPreferenceKey = "monitorDockerIndicator"
+
 type desktopApp struct {
-	window           fyne.Window
-	preferences      fyne.Preferences
-	store            *targetStore
-	machines         []*machineEntry
-	monitorCards     map[uint64]*monitorCard
-	monitorStates    map[uint64]ServerMetrics
-	monitorContainer *fyne.Container
-	monitorStatus    *widget.Label
-	monitorRefresh   *widget.Button
-	monitorActive    bool
-	monitorInFlight  bool
-	monitorCancel    context.CancelFunc
-	monitorTimer     *time.Timer
-	quickCommands    []string
-	nameEntry        *widget.Entry
-	addressEntry     *widget.Entry
-	userEntry        *widget.Entry
-	passwordEntry    *widget.Entry
-	keyPathEntry     *widget.Entry
-	commandEntry     *widget.Entry
-	historyEntry     *widget.Label
-	outputEntry      *widget.Label
-	machineList      *fyne.Container
-	quickCommandList *fyne.Container
-	executeButton    *widget.Button
-	cancelButton     *widget.Button
-	sudoCheck        *widget.Check
-	running          bool
-	cancelExecution  context.CancelFunc
+	window                fyne.Window
+	preferences           fyne.Preferences
+	store                 *targetStore
+	machines              []*machineEntry
+	monitorCards          map[uint64]*monitorCard
+	monitorStates         map[uint64]ServerMetrics
+	monitorContainer      *fyne.Container
+	monitorStatus         *widget.Label
+	monitorRefresh        *widget.Button
+	monitorActive         bool
+	monitorInFlight       bool
+	monitorRefreshPending bool
+	monitorCancel         context.CancelFunc
+	monitorTimer          *time.Timer
+	quickCommands         []string
+	nameEntry             *widget.Entry
+	addressEntry          *widget.Entry
+	userEntry             *widget.Entry
+	passwordEntry         *widget.Entry
+	keyPathEntry          *widget.Entry
+	commandEntry          *widget.Entry
+	historyEntry          *widget.Label
+	outputEntry           *widget.Label
+	machineList           *fyne.Container
+	quickCommandList      *fyne.Container
+	executeButton         *widget.Button
+	cancelButton          *widget.Button
+	sudoCheck             *widget.Check
+	running               bool
+	cancelExecution       context.CancelFunc
 }
 
 const commandTimeout = 2 * time.Minute
@@ -345,6 +349,7 @@ func (ui *desktopApp) removeMachine(target *machineEntry) {
 			}
 			ui.machines = append(ui.machines[:i], ui.machines[i+1:]...)
 			delete(ui.monitorStates, entry.target.ID)
+			ui.preferences.SetBool(dockerIndicatorPreferenceKeyForTarget(entry.target.ID), false)
 			ui.refreshMonitorCards()
 			ui.refreshMachineList()
 			return
@@ -435,6 +440,7 @@ func (ui *desktopApp) startMonitoring() {
 
 func (ui *desktopApp) stopMonitoring() {
 	ui.monitorActive = false
+	ui.monitorRefreshPending = false
 	if ui.monitorTimer != nil {
 		ui.monitorTimer.Stop()
 		ui.monitorTimer = nil
@@ -457,6 +463,12 @@ func (ui *desktopApp) refreshMonitoring() {
 		ui.refreshMonitorCards()
 		return
 	}
+	dockerEnabledTargets := make(map[uint64]bool)
+	for _, target := range targets {
+		if ui.preferences.BoolWithFallback(dockerIndicatorPreferenceKeyForTarget(target.ID), false) {
+			dockerEnabledTargets[target.ID] = true
+		}
+	}
 
 	ui.monitorInFlight = true
 	ui.monitorRefresh.Disable()
@@ -465,7 +477,7 @@ func (ui *desktopApp) refreshMonitoring() {
 	ui.monitorCancel = cancel
 
 	go func() {
-		results := collectMetricsOnTargets(ctx, targets)
+		results := collectMetricsOnTargets(ctx, targets, dockerEnabledTargets)
 		cancel()
 		fyne.Do(func() {
 			ui.monitorInFlight = false
@@ -486,6 +498,11 @@ func (ui *desktopApp) refreshMonitoring() {
 			}
 			ui.refreshMonitorCards()
 			ui.monitorStatus.SetText("Dernière mise à jour : " + now.Format("15:04:05"))
+			if ui.monitorRefreshPending {
+				ui.monitorRefreshPending = false
+				ui.refreshMonitoring()
+				return
+			}
 			ui.monitorTimer = time.AfterFunc(monitorRefreshInterval, func() {
 				fyne.Do(func() {
 					ui.refreshMonitoring()
@@ -518,8 +535,23 @@ func (ui *desktopApp) refreshMonitorCards() {
 			diskLabel:   widget.NewLabel("En attente"),
 			status:      widget.NewLabel("En attente de mesures"),
 		}
+		dockerEnabled := ui.preferences.BoolWithFallback(
+			dockerIndicatorPreferenceKeyForTarget(machine.target.ID),
+			false,
+		)
+		dockerButtonText := "Ajouter Docker"
+		dockerButtonIcon := theme.ContentAddIcon()
+		if dockerEnabled {
+			dockerButtonText = "Retirer Docker"
+			dockerButtonIcon = theme.DeleteIcon()
+			metricsCard.dockerLabel = widget.NewLabel("Docker : en attente")
+		}
+		targetID := machine.target.ID
+		dockerButton := widget.NewButtonWithIcon(dockerButtonText, dockerButtonIcon, func() {
+			ui.toggleDockerIndicator(targetID)
+		})
 		ui.monitorCards[machine.target.ID] = metricsCard
-		cardContent := container.NewVBox(
+		metricsContent := container.NewVBox(
 			container.NewGridWithColumns(3,
 				container.NewVBox(metricsCard.cpuGauge, metricsCard.cpuLabel),
 				container.NewVBox(metricsCard.memoryGauge, metricsCard.memoryLabel),
@@ -527,6 +559,11 @@ func (ui *desktopApp) refreshMonitorCards() {
 			),
 			metricsCard.status,
 		)
+		footer := container.NewHBox(dockerButton)
+		if dockerEnabled {
+			footer.Add(metricsCard.dockerLabel)
+		}
+		cardContent := container.NewBorder(nil, footer, nil, nil, metricsContent)
 		cards = append(cards, widget.NewCard(
 			machine.target.Name,
 			machine.target.Addr,
@@ -542,6 +579,24 @@ func (ui *desktopApp) refreshMonitorCards() {
 	ui.monitorContainer.Refresh()
 }
 
+func dockerIndicatorPreferenceKeyForTarget(targetID uint64) string {
+	return fmt.Sprintf("%s.%d", dockerIndicatorPreferenceKey, targetID)
+}
+
+func (ui *desktopApp) toggleDockerIndicator(targetID uint64) {
+	key := dockerIndicatorPreferenceKeyForTarget(targetID)
+	enabled := !ui.preferences.BoolWithFallback(key, false)
+	ui.preferences.SetBool(key, enabled)
+	ui.refreshMonitorCards()
+	if ui.monitorActive {
+		if ui.monitorInFlight {
+			ui.monitorRefreshPending = true
+		} else {
+			ui.refreshMonitoring()
+		}
+	}
+}
+
 func updateMonitorCard(card *monitorCard, metrics ServerMetrics) {
 	if metrics.Err != nil {
 		card.cpuGauge.SetUnavailable()
@@ -550,6 +605,9 @@ func updateMonitorCard(card *monitorCard, metrics ServerMetrics) {
 		card.cpuLabel.SetText("Indisponible")
 		card.memoryLabel.SetText("Indisponible")
 		card.diskLabel.SetText("Indisponible")
+		if card.dockerLabel != nil {
+			card.dockerLabel.SetText("Docker : indisponible")
+		}
 		card.status.SetText("Erreur : " + metrics.Err.Error())
 		return
 	}
@@ -568,6 +626,19 @@ func updateMonitorCard(card *monitorCard, metrics ServerMetrics) {
 		float64(metrics.DiskUsedKB)/1024/1024,
 		float64(metrics.DiskTotalKB)/1024/1024,
 	))
+	if card.dockerLabel != nil {
+		if metrics.DockerErr != nil {
+			card.dockerLabel.SetText("Docker : " + metrics.DockerErr.Error())
+		} else if !metrics.DockerCollected {
+			card.dockerLabel.SetText("Docker : en attente")
+		} else {
+			card.dockerLabel.SetText(fmt.Sprintf(
+				"Docker : %d total / %d en cours",
+				metrics.DockerTotal,
+				metrics.DockerRunning,
+			))
+		}
+	}
 	card.status.SetText("Mesure reçue")
 }
 

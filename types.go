@@ -40,20 +40,24 @@ type FileWriteResult struct {
 	Err        error
 }
 
-// ServerMetrics contains a point-in-time CPU, memory, and root disk measurement.
+// ServerMetrics contains point-in-time system metrics and optional Docker status.
 type ServerMetrics struct {
-	TargetID      uint64
-	TargetName    string
-	Addr          string
-	CPUPercent    float64
-	MemoryPercent float64
-	MemoryUsedKB  uint64
-	MemoryTotalKB uint64
-	DiskPercent   float64
-	DiskUsedKB    uint64
-	DiskTotalKB   uint64
-	CollectedAt   time.Time
-	Err           error
+	TargetID        uint64
+	TargetName      string
+	Addr            string
+	CPUPercent      float64
+	MemoryPercent   float64
+	MemoryUsedKB    uint64
+	MemoryTotalKB   uint64
+	DiskPercent     float64
+	DiskUsedKB      uint64
+	DiskTotalKB     uint64
+	DockerTotal     uint64
+	DockerRunning   uint64
+	DockerCollected bool
+	DockerErr       error
+	CollectedAt     time.Time
+	Err             error
 }
 
 func normalizeAddress(address string) (string, error) {
