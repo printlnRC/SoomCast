@@ -533,7 +533,7 @@ func (ui *desktopApp) refreshMonitorCards() {
 			cardContent,
 		))
 	}
-	ui.monitorContainer.Add(container.NewGridWithColumns(2, cards...))
+	ui.monitorContainer.Add(container.NewVBox(cards...))
 	for id, metricsCard := range ui.monitorCards {
 		if metrics, ok := ui.monitorStates[id]; ok {
 			updateMonitorCard(metricsCard, metrics)
